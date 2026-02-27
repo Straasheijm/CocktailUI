@@ -1,0 +1,177 @@
+const state = {
+  cocktails: [],
+  jobId: null,
+  poller: null,
+  busy: false
+};
+
+const circle = {
+  radius: 68,
+  circumference: 2 * Math.PI * 68
+};
+
+const sampleCocktails = [
+  {
+    id: 101,
+    name: 'Mock Sunrise',
+    description: 'Demo mode',
+    image_url: '/assets/sample-mojito.svg'
+  },
+  {
+    id: 102,
+    name: 'Cherry Breeze',
+    description: 'Demo mode',
+    image_url: '/assets/sample-berry.svg'
+  }
+];
+
+const setActiveView = (viewId) => {
+  $('.view').removeClass('is-active');
+  $(viewId).addClass('is-active');
+};
+
+const setBusy = (isBusy) => {
+  state.busy = isBusy;
+  $('#cocktail-list').toggleClass('is-disabled', isBusy);
+};
+
+const updateProgress = (percent) => {
+  const safePercent = Math.max(0, Math.min(100, percent));
+  const offset = circle.circumference - (safePercent / 100) * circle.circumference;
+  $('.progress-bar').css('stroke-dashoffset', offset);
+  $('#progress-percent').text(`${safePercent}%`);
+};
+
+const renderCocktails = (cocktails) => {
+  const list = $('#cocktail-list');
+  list.empty();
+  if (!cocktails.length) {
+    $('#cocktail-empty').removeClass('hidden');
+    return;
+  }
+
+  $('#cocktail-empty').addClass('hidden');
+
+  cocktails.forEach((cocktail) => {
+    const card = $(
+      `<div class="cocktail-card" data-id="${cocktail.id}">
+        <div class="cocktail-image">
+          <img src="${cocktail.image_url || ''}" alt="${cocktail.name}" loading="lazy" />
+        </div>
+        <div class="cocktail-info">
+          <h3>${cocktail.name}</h3>
+          <p>${cocktail.description || 'Tap to mix'}</p>
+        </div>
+      </div>`
+    );
+
+    card.on('click', () => {
+      if (state.busy) {
+        return;
+      }
+      startCocktail(cocktail);
+    });
+
+    list.append(card);
+  });
+};
+
+const loadCocktails = () => {
+  return $.getJSON('/api/cocktails')
+    .done((data) => {
+      state.cocktails = data;
+      renderCocktails(data);
+      $('#connection-status').text('Live Menu');
+    })
+    .fail(() => {
+      renderCocktails(sampleCocktails);
+      $('#connection-status').text('Demo Mode');
+    });
+};
+
+const startCocktail = (cocktail) => {
+  setBusy(true);
+  $('#progress-name').text(cocktail.name);
+  $('#progress-message').text('Starting...');
+  $('#progress-image').attr('src', cocktail.image_url || '').attr('alt', cocktail.name);
+  updateProgress(0);
+  setActiveView('#view-progress');
+
+  $.ajax({
+    url: `/api/cocktails/${cocktail.id}/start`,
+    method: 'POST',
+    contentType: 'application/json',
+    data: JSON.stringify({})
+  })
+    .done((data) => {
+      state.jobId = data.job_id;
+      beginPolling();
+    })
+    .fail((xhr) => {
+      $('#progress-message').text(xhr.responseJSON?.error || 'Unable to start.');
+      setTimeout(() => {
+        setActiveView('#view-home');
+        setBusy(false);
+      }, 1500);
+    });
+};
+
+const beginPolling = () => {
+  clearInterval(state.poller);
+  state.poller = setInterval(() => {
+    if (!state.jobId) {
+      return;
+    }
+    $.getJSON(`/api/jobs/${state.jobId}`)
+      .done((job) => {
+        updateProgress(job.progress || 0);
+        $('#progress-message').text(job.message || 'Preparing...');
+        if (job.status === 'done') {
+          $('#progress-message').text('Done! Enjoy.');
+          finishJob();
+        }
+        if (job.status === 'error' || job.status === 'canceled') {
+          $('#progress-message').text(job.message || 'Stopped');
+          finishJob();
+        }
+      })
+      .fail(() => {
+        $('#progress-message').text('Connection lost');
+      });
+  }, 400);
+};
+
+const finishJob = () => {
+  clearInterval(state.poller);
+  state.poller = null;
+  state.jobId = null;
+  setTimeout(() => {
+    setActiveView('#view-home');
+    setBusy(false);
+  }, 2000);
+};
+
+const cancelJob = () => {
+  if (!state.jobId) {
+    return;
+  }
+  $('#cancel-job').prop('disabled', true).text('Canceling...');
+  $.post(`/api/jobs/${state.jobId}/cancel`)
+    .always(() => {
+      $('#cancel-job').prop('disabled', false).text('Cancel');
+    });
+};
+
+$(document).ready(() => {
+  $('.progress-bar').css('stroke-dasharray', circle.circumference);
+  $('.progress-bar').css('stroke-dashoffset', circle.circumference);
+  loadCocktails();
+
+  $('#back-home').on('click', () => {
+    finishJob();
+  });
+
+  $('#cancel-job').on('click', () => {
+    cancelJob();
+  });
+});
